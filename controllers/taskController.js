@@ -3,6 +3,9 @@ const Task = require("../models/Task");
 const TaskSubmission = require("../models/TaskSubmission");
 const User = require("../models/User");
 const Batch = require("../models/Batch");
+const xlsx = require("xlsx");
+const fs = require("fs");
+const axios = require("axios");
 
 // ==================== TEMPLATE CONTROLLERS ====================
 
@@ -355,11 +358,191 @@ const toggleSubmissionApproval = async (req, res) => {
     }
 };
 
+// POST /api/trainer/tasks/import-excel
+const createTaskWithExcel = async (req, res) => {
+    try {
+        const { title, description, batch, dueDate, maxMarks, googleSheetUrl } = req.body;
+
+        if (!title || !batch || !dueDate) {
+            return res.status(400).json({ success: false, message: "Task Title, Batch, and Due Date are required" });
+        }
+
+        if (!req.file && (!googleSheetUrl || !googleSheetUrl.trim())) {
+            return res.status(400).json({ success: false, message: "Please upload an Excel/CSV file or enter a valid Google Sheets URL." });
+        }
+
+        let workbook = null;
+
+        if (req.file) {
+            workbook = xlsx.readFile(req.file.path);
+        } else if (googleSheetUrl && googleSheetUrl.trim()) {
+            const rawUrl = googleSheetUrl.trim();
+            let csvExportUrl = "";
+
+            if (rawUrl.includes("/pubhtml") || rawUrl.includes("/pub?")) {
+                csvExportUrl = rawUrl.replace(/\/pubhtml.*$/, "/pub?output=csv");
+            } else {
+                const match = rawUrl.match(/\/d\/([a-zA-Z0-9-_]+)/);
+                if (!match || !match[1]) {
+                    return res.status(400).json({ success: false, message: "Invalid Google Sheets URL format. Please paste a valid Google Sheets link." });
+                }
+                const sheetId = match[1];
+                csvExportUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`;
+            }
+
+            try {
+                const response = await axios.get(csvExportUrl, {
+                    responseType: "arraybuffer",
+                    headers: {
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                    }
+                });
+
+                const textContent = Buffer.from(response.data).toString("utf-8").trim();
+                if (textContent.startsWith("<!DOCTYPE") || textContent.startsWith("<html") || textContent.includes("<form")) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "The Google Sheet is restricted or private. Please set General Access in Google Sheets to 'Anyone with the link can view'."
+                    });
+                }
+
+                workbook = xlsx.read(response.data, { type: "buffer" });
+            } catch (fetchErr) {
+                // Fallback attempt using gviz endpoint
+                const match = rawUrl.match(/\/d\/([a-zA-Z0-9-_]+)/);
+                if (match && match[1]) {
+                    try {
+                        const fallbackUrl = `https://docs.google.com/spreadsheets/d/${match[1]}/gviz/tq?tqx=out:csv`;
+                        const fbResponse = await axios.get(fallbackUrl, {
+                            responseType: "arraybuffer",
+                            headers: {
+                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+                            }
+                        });
+                        const fbText = Buffer.from(fbResponse.data).toString("utf-8").trim();
+                        if (!fbText.startsWith("<!DOCTYPE") && !fbText.startsWith("<html")) {
+                            workbook = xlsx.read(fbResponse.data, { type: "buffer" });
+                        }
+                    } catch (fbErr) {}
+                }
+
+                if (!workbook) {
+                    return res.status(400).json({
+                        success: false,
+                        message: fetchErr.response?.data?.message || "Could not fetch Google Sheet. Please make sure sheet sharing is set to 'Anyone with the link can view'."
+                    });
+                }
+            }
+        }
+
+        const sheetName = workbook.SheetNames[0];
+        const rawRows = xlsx.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" });
+
+        const fieldsArray = [
+            { label: "Student Name", type: "text", required: true },
+            { label: "Email", type: "text", required: false },
+            { label: "Github Link", type: "url", required: true },
+            { label: "Deployment Link (Vercel)", type: "url", required: true },
+            { label: "Linkedin Link", type: "url", required: false }
+        ];
+
+        const task = await Task.create({
+            title,
+            description: description || "Imported showcase task via Excel / Google Sheets",
+            batch,
+            dueDate,
+            maxMarks: maxMarks || 100,
+            fields: fieldsArray,
+            images: [],
+            trainer: req.user.id
+        });
+
+        let importedCount = 0;
+
+        for (const row of rawRows) {
+            // Helper to get case-insensitive row value by key aliases
+            const getVal = (...keys) => {
+                for (const k of Object.keys(row)) {
+                    const normalized = k.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+                    if (keys.some(alias => alias.replace(/[^a-z0-9]/g, "") === normalized)) {
+                        return String(row[k]).trim();
+                    }
+                }
+                return "";
+            };
+
+            const studentName = getVal("studentname", "name", "student", "fullName", "developer");
+            const email = getVal("email", "emailaddress", "studentemail");
+            const batchName = getVal("batch", "batchname", "code");
+            const githubLink = getVal("githublink", "github", "githuburl", "repository", "repo");
+            const deploymentLink = getVal("deploymentlinkvercel", "deploymentlink", "deployment", "livelink", "demolink", "websitelink", "projectlink", "liveurl", "vercel");
+            const linkedinLink = getVal("linkedinlink", "linkedin", "linkedinurl", "profilelink");
+
+            // Skip if row is completely empty
+            if (!studentName && !email && !githubLink && !deploymentLink && !linkedinLink) continue;
+
+            // Try to find registered student in DB by email or name
+            let student = null;
+            if (email) {
+                student = await User.findOne({ role: "student", email: email.toLowerCase() });
+            }
+            if (!student && studentName) {
+                student = await User.findOne({
+                    role: "student",
+                    name: { $regex: new RegExp(`^${studentName.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, "i") }
+                });
+            }
+
+            const answers = [];
+            if (studentName) answers.push({ label: "Student Name", value: studentName });
+            if (email) answers.push({ label: "Email", value: email });
+            if (githubLink) answers.push({ label: "Github Link", value: githubLink });
+            if (deploymentLink) answers.push({ label: "Deployment Link (Vercel)", value: deploymentLink });
+            if (linkedinLink) answers.push({ label: "Linkedin Link", value: linkedinLink });
+
+            await TaskSubmission.create({
+                task: task._id,
+                student: student ? student._id : null,
+                guestStudentName: studentName,
+                guestBatchName: batchName,
+                answers,
+                comments: googleSheetUrl ? "Imported via Google Sheets Link" : "Imported via Excel sheet",
+                status: "submitted",
+                isApproved: false, // Default is NOT approved until admin/trainer approves
+                submittedAt: new Date()
+            });
+
+            importedCount++;
+        }
+
+        // Clean up uploaded temp excel file if present
+        if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+            try {
+                fs.unlinkSync(req.file.path);
+            } catch (e) {
+                console.error("Error removing temp file:", e);
+            }
+        }
+
+        return res.status(201).json({
+            success: true,
+            message: `Task created and ${importedCount} student submission(s) imported from ${googleSheetUrl ? "Google Sheets" : "Excel sheet"}!`,
+            data: { task, importedCount }
+        });
+    } catch (err) {
+        if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch (e) {}
+        }
+        return res.status(500).json({ success: false, message: err.message });
+    }
+};
+
 module.exports = {
     createTaskTemplate,
     getTaskTemplates,
     deleteTaskTemplate,
     createTask,
+    createTaskWithExcel,
     getTrainerTasks,
     deleteTask,
     getTrainerSubmissions,

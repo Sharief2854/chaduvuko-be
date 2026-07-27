@@ -12,13 +12,13 @@ const isStudent = require("./middleware/isStudent");
 
 const app = express();
 
-// database
+// database 
 connectDB(); 
 
 
 app.use(
     cors({
-        origin: "https://chaduvuko.vercel.app",
+        origin: "http://localhost:5173",
         credentials: true,
     })
 );

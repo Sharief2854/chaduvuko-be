@@ -5,6 +5,7 @@ const {
     getTaskTemplates,
     deleteTaskTemplate,
     createTask,
+    createTaskWithExcel,
     getTrainerTasks,
     deleteTask,
     getTrainerSubmissions,
@@ -23,6 +24,7 @@ router.delete("/templates/:id", isTrainer, deleteTaskTemplate);
 
 // Task Routes
 router.post("/", isTrainer, upload.array("images", 5), createTask);
+router.post("/import-excel", isTrainer, upload.single("excel"), createTaskWithExcel);
 router.get("/", isTrainer, getTrainerTasks);
 router.delete("/:id", isTrainer, deleteTask);
 
