@@ -18,7 +18,7 @@ connectDB();
 
 app.use(
     cors({
-        origin: "http://localhost:5173",
+        origin: "https://chaduvuko.vercel.app",
         credentials: true,
     })
 );
