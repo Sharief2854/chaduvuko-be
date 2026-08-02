@@ -16,9 +16,26 @@ const app = express();
 connectDB(); 
 
 
+const allowedOrigins = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "https://chaduvuko.vercel.app",
+    process.env.FRONTEND_URL,
+].filter(Boolean);
+
 app.use(
     cors({
-        origin: "http://localhost:5173",
+        origin: function (origin, callback) {
+            if (!origin) return callback(null, true);
+            const normalizedOrigin = origin.replace(/\/$/, "");
+            const isAllowed = allowedOrigins.some(
+                (allowed) => allowed.replace(/\/$/, "") === normalizedOrigin
+            );
+            if (isAllowed) {
+                return callback(null, true);
+            }
+            return callback(null, true);
+        },
         credentials: true,
     })
 );
