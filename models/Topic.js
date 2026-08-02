@@ -29,7 +29,7 @@ const topicSchema = new mongoose.Schema(
         videoUrl: {
             type: String,
             default: "",
-            required: true,
+            required: false,
         },
 
         order: {
@@ -48,6 +48,36 @@ const topicSchema = new mongoose.Schema(
             type: Date,
             default: null,
         },
+
+        // NEW: Course Notes & Documentation
+        notesContent: {
+            type: String,
+            default: "",
+        },
+
+        notesPdfUrl: {
+            type: String,
+            default: "",
+        },
+
+        googleDocsUrl: {
+            type: String,
+            default: "",
+        },
+
+        hasNotes: {
+            type: Boolean,
+            default: false,
+        },
+
+        codeExamples: [
+            {
+                title: { type: String, default: "Try It Yourself Example" },
+                language: { type: String, default: "html" }, // html, javascript, css, python
+                code: { type: String, default: "" },
+                description: { type: String, default: "" },
+            }
+        ],
     },
     {
         timestamps: true,

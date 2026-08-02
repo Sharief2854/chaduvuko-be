@@ -10,11 +10,15 @@ const {
     publishTopic,
     unpublishTopic,
     getPublishedTopicsByCourse,
+    reorderTopics,
 } = require("../controllers/topicController");
 
 const router = express.Router();
 
 // ----- Trainer Routes -----
+
+// Reorder topics
+router.put("/reorder", reorderTopics);
 
 // Create a new topic (unpublished by default)
 router.post("/", createTopic);

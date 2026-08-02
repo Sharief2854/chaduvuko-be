@@ -16,6 +16,10 @@ const createTopic = async (req, res) => {
             description,
             videoUrl,
             order,
+            notesContent,
+            notesPdfUrl,
+            googleDocsUrl,
+            codeExamples,
         } = req.body;
 
         const existingCourse = await Course.findOne({
@@ -47,9 +51,14 @@ const createTopic = async (req, res) => {
             course,
             topicName,
             description,
-            videoUrl,
+            videoUrl: videoUrl || "",
             order,
             isPublished: false, // Default to unpublished
+            notesContent: notesContent || "",
+            notesPdfUrl: notesPdfUrl || "",
+            googleDocsUrl: googleDocsUrl || "",
+            hasNotes: Boolean((notesContent && notesContent.trim().length > 0) || (googleDocsUrl && googleDocsUrl.trim().length > 0)),
+            codeExamples: codeExamples || [],
         });
 
         return res.status(201).json({
@@ -198,6 +207,10 @@ const updateTopic = async (req, res) => {
             description,
             videoUrl,
             order,
+            notesContent,
+            notesPdfUrl,
+            googleDocsUrl,
+            codeExamples,
         } = req.body;
 
         // Check if topic exists and belongs to trainer's course
@@ -243,8 +256,25 @@ const updateTopic = async (req, res) => {
 
         topic.topicName = topicName || topic.topicName;
         topic.description = description !== undefined ? description : topic.description;
-        topic.videoUrl = videoUrl || topic.videoUrl;
+        topic.videoUrl = videoUrl !== undefined ? videoUrl : topic.videoUrl;
         topic.order = order || topic.order;
+
+        if (notesContent !== undefined) {
+            topic.notesContent = notesContent;
+        }
+        if (notesPdfUrl !== undefined) {
+            topic.notesPdfUrl = notesPdfUrl;
+        }
+        if (googleDocsUrl !== undefined) {
+            topic.googleDocsUrl = googleDocsUrl;
+        }
+        topic.hasNotes = Boolean(
+            (topic.notesContent && topic.notesContent.trim().length > 0) ||
+            (topic.googleDocsUrl && topic.googleDocsUrl.trim().length > 0)
+        );
+        if (codeExamples !== undefined) {
+            topic.codeExamples = codeExamples;
+        }
 
         await topic.save();
 
@@ -736,6 +766,38 @@ const bulkUploadTopics = async (req, res) => {
     }
 };
 
+const reorderTopics = async (req, res) => {
+    try {
+        const { courseId, topicOrders } = req.body;
+        if (!Array.isArray(topicOrders)) {
+            return res.status(400).json({ success: false, message: "topicOrders must be an array" });
+        }
+
+        const bulkOps = topicOrders.map((item) => ({
+            updateOne: {
+                filter: { _id: item.topicId, course: courseId },
+                update: { order: item.order }
+            }
+        }));
+
+        await Topic.bulkWrite(bulkOps);
+
+        const topics = await Topic.find({ course: courseId }).sort({ order: 1 });
+
+        return res.json({
+            success: true,
+            message: "Topics reordered successfully",
+            topics
+        });
+    } catch (error) {
+        console.error("Reorder topics error:", error);
+        return res.status(500).json({
+            success: false,
+            message: error.message || "Failed to reorder topics"
+        });
+    }
+};
+
 module.exports = {
     createTopic,
     getTopicsByCourse,
@@ -746,4 +808,5 @@ module.exports = {
     publishTopic,
     unpublishTopic,
     bulkUploadTopics,
+    reorderTopics,
 };
