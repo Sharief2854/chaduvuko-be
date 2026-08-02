@@ -2,17 +2,21 @@ const nodemailer = require("nodemailer");
 
 // Use port 587 with STARTTLS + family: 4 (forces IPv4 to fix ENETUNREACH on Render/cloud hosts lacking IPv6)
 const transporter = nodemailer.createTransport({
+    // service:"gmail",
     host: "smtp.gmail.com",
     port: 587,
     secure: false, // false for port 587 (STARTTLS)
     family: 4,     // Force IPv4 DNS resolution (Render containers do NOT route IPv6 addresses like 2607:f8b0:...)
+    requireTLS:true,
+    logger:true,
+    debug:true,
     auth: {
         user: process.env.EMAIL_USER,
         pass: process.env.EMAIL_PASS,
     },
-    tls: {
-        rejectUnauthorized: false
-    }
+    // tls: {
+    //     rejectUnauthorized: false
+    // }
 });
 
 const sendEmail = async (email, otp) => {
