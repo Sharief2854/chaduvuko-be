@@ -59,18 +59,12 @@ app.use("/api/trainer/topics", isTrainer,require("./routes/topicRoutes"));
 app.use("/api/trainer/topics/quiz", isTrainer, require("./routes/quizRoutes"));
 app.use("/api/trainer/topics/quiz/questions", isTrainer, require("./routes/questionRoutes"));
 
-
-
-
 app.use("/api/student/courses", isStudent,require("./routes/studentRoutes"));
 app.use("/api/student/analytics", isStudent, require("./routes/studentAnalyticsRoutes"));
-
-
 
 //standalone quizzes 
 app.use("/api/trainer/standalone", require("./routes/trainerStandaloneQuizRoutes"));
 app.use("/api/student/standalone", require("./routes/studentStandaloneQuizRoutes"));
-
 
 app.use("/api/trainer", require("./routes/trainerStudentReportRoutes"));
 app.use("/api/trainer", require("./routes/trainerDashboardRoutes"));
@@ -89,7 +83,8 @@ app.use("/api/trainer/tasks", require("./routes/trainerTaskRoutes"));
 app.use("/api/student/tasks", require("./routes/studentTaskRoutes"));
 app.use("/api/tasks", require("./routes/publicTaskRoutes"));
 
-
+// Gemini AI Routes
+app.use("/api/ai", require("./routes/aiRoutes"));
 
 app.get("/", (req, res) => {
     res.send("Server is running...");
