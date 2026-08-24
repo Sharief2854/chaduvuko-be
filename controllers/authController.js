@@ -2,6 +2,8 @@ const User = require("../models/User");
 const Batch = require("../models/Batch");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
+const { OAuth2Client } = require("google-auth-library");
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 
 const registerUser = async (
@@ -274,9 +276,152 @@ const refreshToken = async (
 
 
 
+
+const googleAuth = async (req, res) => {
+    try {
+        const { credential, batchId } = req.body;
+
+        if (!credential) {
+            return res.status(400).json({
+                success: false,
+                message: "Google credential token is required",
+            });
+        }
+
+        // Verify the ID Token with Google
+        let payload;
+        try {
+            const ticket = await googleClient.verifyIdToken({
+                idToken: credential,
+                audience: process.env.GOOGLE_CLIENT_ID,
+            });
+            payload = ticket.getPayload();
+        } catch (verificationError) {
+            console.error("Google token verification failed:", verificationError.message);
+            return res.status(401).json({
+                success: false,
+                message: "Invalid or expired Google token",
+            });
+        }
+
+        const { email, name, picture, sub } = payload;
+
+        if (!email) {
+            return res.status(400).json({
+                success: false,
+                message: "Google account does not contain a verified email address",
+            });
+        }
+
+        // Find existing user by email
+        let user = await User.findOne({ email });
+        let isNewUser = false;
+
+        if (user) {
+            // Update Google ID & Avatar if missing
+            let updated = false;
+            if (!user.googleId) {
+                user.googleId = sub;
+                user.authProvider = user.authProvider || "google";
+                updated = true;
+            }
+            if (!user.avatar && picture) {
+                user.avatar = picture;
+                updated = true;
+            }
+            if (updated) {
+                await user.save();
+            }
+        } else {
+            // Register new Student user via Google
+            isNewUser = true;
+            user = await User.create({
+                name: name || "Student",
+                email: email.toLowerCase(),
+                role: "student",
+                avatar: picture || null,
+                googleId: sub,
+                authProvider: "google",
+                password: "", // No password needed for Google Auth
+            });
+
+            // Link to batch if provided
+            if (batchId) {
+                const batch = await Batch.findOne({
+                    _id: batchId,
+                    isActive: true,
+                    status: { $in: ["upcoming", "active"] },
+                });
+
+                if (batch && (!batch.maxStudents || batch.students.length < batch.maxStudents)) {
+                    batch.students.push(user._id);
+                    await batch.save();
+                    user.batch = batch._id;
+                    await user.save();
+                }
+            }
+        }
+
+        // Access Token
+        const accessToken = jwt.sign(
+            {
+                id: user._id,
+                email: user.email,
+                role: user.role,
+            },
+            process.env.JWT_ACCESS_SECRET,
+            {
+                expiresIn: "15m",
+            }
+        );
+
+        // Refresh Token
+        const refreshToken = jwt.sign(
+            {
+                id: user._id,
+                role: user.role,
+            },
+            process.env.JWT_REFRESH_SECRET,
+            {
+                expiresIn: "7d",
+            }
+        );
+
+        // Store Refresh Token in Cookie
+        res.cookie("refreshToken", refreshToken, {
+            httpOnly: true,
+            secure: false, // true in production with HTTPS
+            sameSite: "strict",
+            maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: isNewUser ? "Google account registered successfully!" : "Google login successful!",
+            accessToken,
+            isNewUser,
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+                avatar: user.avatar,
+            },
+        });
+    } catch (error) {
+        console.error("Google Auth Error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Google authentication failed on server",
+        });
+    }
+};
+
 module.exports = {
     loginUser,
     registerUser,
-    refreshToken
+    refreshToken,
+    googleAuth
 };
+
 

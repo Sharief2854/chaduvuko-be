@@ -25,6 +25,15 @@ const userSchema = new mongoose.Schema(
             type:Boolean,
             default:true
         },
+        googleId: {
+            type: String,
+            default: null,
+        },
+        authProvider: {
+            type: String,
+            enum: ["local", "google"],
+            default: "local",
+        },
         avatar: {
             type: String,
             default: null,
