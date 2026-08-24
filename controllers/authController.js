@@ -146,15 +146,28 @@ const loginUser = async (req, res) => {
     try {
         const { email, password } = req.body;
 
-        console.log(email,password);
+        if (!email || !password) {
+            return res.status(400).json({
+                success: false,
+                message: "Email and password are required",
+            });
+        }
+
         // Check User
-        
         const user = await User.findOne({ email });
 
         if (!user) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid Email or Password",
+            });
+        }
+
+        // Check if user has no password set (registered via Google)
+        if (!user.password) {
+            return res.status(400).json({
+                success: false,
+                message: "This account was registered with Google. Please use 'Continue with Google' to sign in.",
             });
         }
 
@@ -279,7 +292,7 @@ const refreshToken = async (
 
 const googleAuth = async (req, res) => {
     try {
-        const { credential, batchId } = req.body;
+        const { credential, password, batchId } = req.body;
 
         if (!credential) {
             return res.status(400).json({
@@ -314,11 +327,10 @@ const googleAuth = async (req, res) => {
         }
 
         // Find existing user by email
-        let user = await User.findOne({ email });
-        let isNewUser = false;
+        let user = await User.findOne({ email: email.toLowerCase() });
 
         if (user) {
-            // Update Google ID & Avatar if missing
+            // Existing user: Link Google ID and Avatar if needed
             let updated = false;
             if (!user.googleId) {
                 user.googleId = sub;
@@ -332,37 +344,110 @@ const googleAuth = async (req, res) => {
             if (updated) {
                 await user.save();
             }
-        } else {
-            // Register new Student user via Google
-            isNewUser = true;
-            user = await User.create({
-                name: name || "Student",
-                email: email.toLowerCase(),
-                role: "student",
-                avatar: picture || null,
-                googleId: sub,
-                authProvider: "google",
-                password: "", // No password needed for Google Auth
+
+            // Issue tokens for existing user
+            const accessToken = jwt.sign(
+                {
+                    id: user._id,
+                    email: user.email,
+                    role: user.role,
+                },
+                process.env.JWT_ACCESS_SECRET,
+                {
+                    expiresIn: "15m",
+                }
+            );
+
+            const refreshToken = jwt.sign(
+                {
+                    id: user._id,
+                    role: user.role,
+                },
+                process.env.JWT_REFRESH_SECRET,
+                {
+                    expiresIn: "7d",
+                }
+            );
+
+            res.cookie("refreshToken", refreshToken, {
+                httpOnly: true,
+                secure: false,
+                sameSite: "strict",
+                maxAge: 7 * 24 * 60 * 60 * 1000,
             });
 
-            // Link to batch if provided
-            if (batchId) {
-                const batch = await Batch.findOne({
-                    _id: batchId,
-                    isActive: true,
-                    status: { $in: ["upcoming", "active"] },
-                });
+            return res.status(200).json({
+                success: true,
+                requiresPassword: false,
+                message: "Google login successful!",
+                accessToken,
+                user: {
+                    id: user._id,
+                    name: user.name,
+                    email: user.email,
+                    role: user.role,
+                    avatar: user.avatar,
+                },
+            });
+        }
 
-                if (batch && (!batch.maxStudents || batch.students.length < batch.maxStudents)) {
-                    batch.students.push(user._id);
-                    await batch.save();
-                    user.batch = batch._id;
-                    await user.save();
+        // User is NEW. If password is not yet provided, return registration token to prompt password
+        if (!password) {
+            const googleRegistrationToken = jwt.sign(
+                {
+                    email: email.toLowerCase(),
+                    name: name || "Student",
+                    picture: picture || null,
+                    sub,
+                    purpose: "google_register",
+                },
+                process.env.JWT_ACCESS_SECRET,
+                {
+                    expiresIn: "10m",
                 }
+            );
+
+            return res.status(200).json({
+                success: true,
+                requiresPassword: true,
+                googleRegistrationToken,
+                googleUser: {
+                    name: name || "Student",
+                    email: email.toLowerCase(),
+                    picture: picture || null,
+                },
+            });
+        }
+
+        // If password was already provided, create user immediately
+        const hashedPassword = await bcrypt.hash(password, 10);
+
+        user = await User.create({
+            name: name || "Student",
+            email: email.toLowerCase(),
+            password: hashedPassword,
+            role: "student",
+            avatar: picture || null,
+            googleId: sub,
+            authProvider: "google",
+        });
+
+        // Link batch if provided
+        if (batchId) {
+            const batch = await Batch.findOne({
+                _id: batchId,
+                isActive: true,
+                status: { $in: ["upcoming", "active"] },
+            });
+
+            if (batch && (!batch.maxStudents || batch.students.length < batch.maxStudents)) {
+                batch.students.push(user._id);
+                await batch.save();
+                user.batch = batch._id;
+                await user.save();
             }
         }
 
-        // Access Token
         const accessToken = jwt.sign(
             {
                 id: user._id,
@@ -375,7 +460,6 @@ const googleAuth = async (req, res) => {
             }
         );
 
-        // Refresh Token
         const refreshToken = jwt.sign(
             {
                 id: user._id,
@@ -387,19 +471,18 @@ const googleAuth = async (req, res) => {
             }
         );
 
-        // Store Refresh Token in Cookie
         res.cookie("refreshToken", refreshToken, {
             httpOnly: true,
-            secure: false, // true in production with HTTPS
+            secure: false,
             sameSite: "strict",
             maxAge: 7 * 24 * 60 * 60 * 1000,
         });
 
         return res.status(200).json({
             success: true,
-            message: isNewUser ? "Google account registered successfully!" : "Google login successful!",
+            requiresPassword: false,
+            message: "Account created successfully with Google and password!",
             accessToken,
-            isNewUser,
             user: {
                 id: user._id,
                 name: user.name,
@@ -417,11 +500,139 @@ const googleAuth = async (req, res) => {
     }
 };
 
+const completeGoogleRegistration = async (req, res) => {
+    try {
+        const { googleRegistrationToken, password, batchId } = req.body;
+
+        if (!googleRegistrationToken) {
+            return res.status(400).json({
+                success: false,
+                message: "Google registration token is required",
+            });
+        }
+
+        if (!password || password.length < 6) {
+            return res.status(400).json({
+                success: false,
+                message: "Password must be at least 6 characters long",
+            });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(googleRegistrationToken, process.env.JWT_ACCESS_SECRET);
+        } catch (jwtErr) {
+            return res.status(401).json({
+                success: false,
+                message: "Google registration session expired. Please sign in with Google again.",
+            });
+        }
+
+        if (decoded.purpose !== "google_register") {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid registration token purpose",
+            });
+        }
+
+        const { email, name, picture, sub } = decoded;
+
+        // Check if user already registered in the meantime
+        let user = await User.findOne({ email: email.toLowerCase() });
+
+        if (user) {
+            const hashedPassword = await bcrypt.hash(password, 10);
+            user.password = hashedPassword;
+            user.googleId = sub;
+            user.authProvider = "google";
+            if (!user.avatar && picture) user.avatar = picture;
+            await user.save();
+        } else {
+            const hashedPassword = await bcrypt.hash(password, 10);
+            user = await User.create({
+                name: name || "Student",
+                email: email.toLowerCase(),
+                password: hashedPassword,
+                role: "student",
+                avatar: picture || null,
+                googleId: sub,
+                authProvider: "google",
+            });
+
+            if (batchId) {
+                const batch = await Batch.findOne({
+                    _id: batchId,
+                    isActive: true,
+                    status: { $in: ["upcoming", "active"] },
+                });
+
+                if (batch && (!batch.maxStudents || batch.students.length < batch.maxStudents)) {
+                    batch.students.push(user._id);
+                    await batch.save();
+                    user.batch = batch._id;
+                    await user.save();
+                }
+            }
+        }
+
+        const accessToken = jwt.sign(
+            {
+                id: user._id,
+                email: user.email,
+                role: user.role,
+            },
+            process.env.JWT_ACCESS_SECRET,
+            {
+                expiresIn: "15m",
+            }
+        );
+
+        const refreshToken = jwt.sign(
+            {
+                id: user._id,
+                role: user.role,
+            },
+            process.env.JWT_REFRESH_SECRET,
+            {
+                expiresIn: "7d",
+            }
+        );
+
+        res.cookie("refreshToken", refreshToken, {
+            httpOnly: true,
+            secure: false,
+            sameSite: "strict",
+            maxAge: 7 * 24 * 60 * 60 * 1000,
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Account registered successfully!",
+            accessToken,
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+                avatar: user.avatar,
+            },
+        });
+    } catch (error) {
+        console.error("Complete Google Registration Error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to complete Google registration",
+        });
+    }
+};
+
 module.exports = {
     loginUser,
     registerUser,
     refreshToken,
-    googleAuth
+    googleAuth,
+    completeGoogleRegistration,
 };
+
 
 
